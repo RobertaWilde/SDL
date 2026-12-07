@@ -78,9 +78,11 @@ struct SDL_JoystickDevice
     SDL_JoystickID instance_id;
     char *name;
     char *path;
+    char *port_id;
     SDL_GUID guid;
     char *container_id;
     int player_index;
+    int stable_player_index;
     int steam_virtual_gamepad_slot;
     int system_guide_button;
 

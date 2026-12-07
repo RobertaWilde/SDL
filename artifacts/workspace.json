@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid72153",
+  "B": "/home/dev/feedback/uid72153",
+  "sha": "03249f857c7c5dd9028b7b564d63284e13dd3793",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "libsdl-org",
+    "repo": "SDL",
+    "sha": "03249f857c7c5dd9028b7b564d63284e13dd3793"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "SDL",
+    "cloneUrl": "https://github.com/RobertaWilde/SDL.git"
+  },
+  "at": "2026-12-07T17:58:29.407Z"
+}

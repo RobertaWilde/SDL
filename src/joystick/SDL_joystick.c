@@ -26,6 +26,7 @@
 #include "../SDL_hints_c.h"
 #include "SDL_gamepad_c.h"
 #include "SDL_joystick_c.h"
+#include "SDL_joystick_stablemap.h"
 #include "SDL_steam_virtual_gamepad.h"
 
 #include "../events/SDL_events_c.h"
@@ -124,6 +125,7 @@ static SDL_JoystickDevice *SDL_joystick_devices SDL_GUARDED_BY(SDL_joystick_lock
 static SDL_Joystick *SDL_joysticks SDL_GUARDED_BY(SDL_joystick_lock);
 static int SDL_joystick_player_count SDL_GUARDED_BY(SDL_joystick_lock);
 static SDL_JoystickID *SDL_joystick_players SDL_GUARDED_BY(SDL_joystick_lock);
+static SDL_JoystickStableMap *SDL_joystick_stable_map SDL_GUARDED_BY(SDL_joystick_lock);
 static SDL_HashTable *SDL_joystick_names SDL_GUARDED_BY(SDL_joystick_lock);
 static SDL_JoystickEventEntry *SDL_queued_joystick_events_head SDL_GUARDED_BY(SDL_joystick_lock);
 static SDL_JoystickEventEntry *SDL_queued_joystick_events_tail SDL_GUARDED_BY(SDL_joystick_lock);
@@ -902,6 +904,7 @@ SDL_JoystickDevice *SDL_CreateJoystickDevice(SDL_JoystickDriver *driver, size_t 
 
     device->driver = driver;
     device->player_index = -1;
+    device->stable_player_index = -1;
     device->steam_virtual_gamepad_slot = -1;
     device->system_guide_button = -1;
     return device;
@@ -916,6 +919,7 @@ void SDL_DestroyJoystickDevice(SDL_JoystickDevice *device)
     SDL_free(device->matches);
     SDL_free(device->name);
     SDL_free(device->path);
+    SDL_free(device->port_id);
     SDL_free(device->container_id);
     SDL_free(device);
 }
@@ -1218,12 +1222,24 @@ static void SDL_ProcessPendingJoystickDevices(SDL_JoystickDevice *pending_device
     }
     SDL_joystick_devices = devices;
 
+    bool devices_changed = (removed != NULL);
+
     // Send events for removed devices
     for (SDL_JoystickDevice *device = removed; device; device = device->next) {
         if (device->published) {
             SDL_PrivateJoystickRemoved(device->instance_id);
         }
     }
+
+    // Prepare the whole batch, then recompute the stable port/GUID table before
+    // publishing any add event so simultaneous devices get one atomic numbering.
+    int device_count = 0;
+    for (SDL_JoystickDevice *device = devices; device; device = device->next) {
+        ++device_count;
+    }
+    SDL_JoystickDevice **added_devices = device_count > 0 ?
+        (SDL_JoystickDevice **)SDL_malloc((size_t)device_count * sizeof(*added_devices)) : NULL;
+    int added_device_count = 0;
 
     // Send events for devices that are ready to be published
     for (SDL_JoystickDevice *device = devices; device; device = device->next) {
@@ -1259,9 +1275,24 @@ static void SDL_ProcessPendingJoystickDevices(SDL_JoystickDevice *pending_device
                     device->instance_id = SDL_GetNextObjectID();
                 }
                 device->published = true;
-                SDL_PrivateJoystickAdded(device->instance_id);
+                devices_changed = true;
+                if (added_devices) {
+                    added_devices[added_device_count++] = device;
+                } else {
+                    SDL_PrivateJoystickAdded(device->instance_id);
+                }
             }
         }
+    }
+
+    if (devices_changed && SDL_joystick_stable_map) {
+        SDL_JoystickStableMapRecomputeJoystickDevices(SDL_joystick_stable_map, devices);
+    }
+    if (added_devices) {
+        for (int i = 0; i < added_device_count; ++i) {
+            SDL_PrivateJoystickAdded(added_devices[i]->instance_id);
+        }
+        SDL_free(added_devices);
     }
 
     while (removed) {
@@ -1294,6 +1325,10 @@ SDL_JoystickID SDL_AddJoystickDevice(SDL_JoystickDevice *device)
         SDL_joystick_devices = device;
     }
 
+    if (SDL_joystick_stable_map) {
+        SDL_JoystickStableMapRecomputeJoystickDevices(SDL_joystick_stable_map, SDL_joystick_devices);
+    }
+
     SDL_PrivateJoystickAdded(device->instance_id);
 
     return device->instance_id;
@@ -1315,6 +1350,9 @@ void SDL_RemoveJoystickDevice(SDL_JoystickID instance_id)
                 prev->next = device->next;
             } else {
                 SDL_joystick_devices = device->next;
+            }
+            if (SDL_joystick_stable_map) {
+                SDL_JoystickStableMapRecomputeJoystickDevices(SDL_joystick_stable_map, SDL_joystick_devices);
             }
             if (device->published) {
                 SDL_PrivateJoystickRemoved(instance_id);
@@ -1819,6 +1857,7 @@ bool SDL_InitJoysticks(void)
     SDL_joysticks_initialized = true;
 
     SDL_joystick_names = SDL_CreateHashTable(0, false, SDL_HashID, SDL_KeyMatchID, SDL_DestroyHashValue, NULL);
+    SDL_joystick_stable_map = SDL_CreateJoystickStableMap();
 
     SDL_LoadVIDPIDList(&old_xboxone_controllers);
     SDL_LoadVIDPIDList(&arcadestick_devices);
@@ -3444,6 +3483,9 @@ void SDL_QuitJoysticks(void)
         SDL_joystick_devices = NULL;
     }
 
+    SDL_DestroyJoystickStableMap(SDL_joystick_stable_map);
+    SDL_joystick_stable_map = NULL;
+
     // Quit drivers in reverse order to avoid breaking dependencies between drivers
     for (i = SDL_arraysize(SDL_joystick_drivers) - 1; i >= 0; --i) {
         SDL_JoystickDriver *driver = SDL_GetJoystickDriver(i);
@@ -3623,6 +3665,9 @@ void SDL_PrivateJoystickAdded(SDL_JoystickID instance_id)
             player_index = device->steam_virtual_gamepad_slot;
         } else {
             player_index = device->player_index;
+        }
+        if (player_index < 0) {
+            player_index = device->stable_player_index;
         }
     }
     if (player_index < 0 && SDL_IsGamepad(instance_id)) {

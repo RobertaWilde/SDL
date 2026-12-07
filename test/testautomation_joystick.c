@@ -341,6 +341,81 @@ static int SDLCALL joystick_testMissingAxes(void *arg)
     return TEST_COMPLETED;
 }
 
+/**
+ * Stable player indexes follow the port/GUID identity through hotplug.
+ */
+static int SDLCALL joystick_testStablePlayerIndexes(void *arg)
+{
+    SDL_VirtualJoystickDesc desc_a;
+    SDL_VirtualJoystickDesc desc_b;
+    SDL_JoystickID id_a = 0;
+    SDL_JoystickID id_b = 0;
+    SDL_JoystickID id_a_original = 0;
+    SDL_JoystickID id_a_replug = 0;
+    int player_a = -1;
+    int player_b = -1;
+    int player_a_replug = -1;
+
+    (void)arg;
+
+    SDL_INIT_INTERFACE(&desc_a);
+    desc_a.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc_a.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc_a.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc_a.vendor_id = 0x1234;
+    desc_a.product_id = 0x00A1;
+    desc_a.name = "Stable Hotplug Controller A";
+
+    SDL_INIT_INTERFACE(&desc_b);
+    desc_b.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc_b.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc_b.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc_b.vendor_id = 0x1234;
+    desc_b.product_id = 0x00B2;
+    desc_b.name = "Stable Hotplug Controller B";
+
+    id_a = SDL_AttachVirtualJoystick(&desc_a);
+    SDLTest_AssertCheck(id_a != 0, "Attach stable controller A");
+    if (id_a) {
+        player_a = SDL_GetJoystickPlayerIndexForID(id_a);
+        SDLTest_AssertCheck(player_a >= 0, "Stable controller A has a player index");
+    }
+
+    id_b = SDL_AttachVirtualJoystick(&desc_b);
+    SDLTest_AssertCheck(id_b != 0, "Attach stable controller B");
+    if (id_b) {
+        player_b = SDL_GetJoystickPlayerIndexForID(id_b);
+        SDLTest_AssertCheck(player_b >= 0, "Stable controller B has a player index");
+        SDLTest_AssertCheck(player_b != player_a, "Simultaneously present controllers get distinct player indexes");
+    }
+
+    if (id_a) {
+        id_a_original = id_a;
+        SDLTest_AssertCheck(SDL_DetachVirtualJoystick(id_a), "Detach stable controller A");
+        id_a = 0;
+
+        id_a_replug = SDL_AttachVirtualJoystick(&desc_a);
+        SDLTest_AssertCheck(id_a_replug != 0, "Reattach stable controller A");
+        if (id_a_replug) {
+            SDLTest_AssertCheck(id_a_replug != id_a_original, "Reattached controller gets a new instance ID");
+            player_a_replug = SDL_GetJoystickPlayerIndexForID(id_a_replug);
+            SDLTest_AssertCheck(player_a_replug == player_a,
+                                "Controller A keeps its stable player index after hotplug");
+        }
+    }
+
+    if (id_b) {
+        SDLTest_AssertCheck(SDL_GetJoystickPlayerIndexForID(id_b) == player_b,
+                            "Controller B keeps its player index while A is replugged");
+        SDLTest_AssertCheck(SDL_DetachVirtualJoystick(id_b), "Detach stable controller B");
+    }
+    if (id_a_replug) {
+        SDLTest_AssertCheck(SDL_DetachVirtualJoystick(id_a_replug), "Detach reattached stable controller A");
+    }
+
+    return TEST_COMPLETED;
+}
+
 /* ================= Test References ================== */
 
 /* Joystick routine test cases */
@@ -353,12 +428,17 @@ static const SDLTest_TestCaseReference joystickTest2 = {
 static const SDLTest_TestCaseReference joystickTest3 = {
     joystick_testMissingAxes, "joystick_testMissingAxes", "Test mappings with missing joystick axes", TEST_ENABLED
 };
+static const SDLTest_TestCaseReference joystickTest4 = {
+    joystick_testStablePlayerIndexes, "joystick_testStablePlayerIndexes",
+    "Test stable player indexes across hotplug", TEST_ENABLED
+};
 
 /* Sequence of Joystick routine test cases */
 static const SDLTest_TestCaseReference *joystickTests[] = {
     &joystickTest1,
     &joystickTest2,
     &joystickTest3,
+    &joystickTest4,
     NULL
 };
 

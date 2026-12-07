@@ -374,6 +374,7 @@ add_sdl_test_executable(testmultiaudio NEEDS_RESOURCES TESTUTILS SOURCES testmul
 add_sdl_test_executable(testaudiohotplug NEEDS_RESOURCES TESTUTILS SOURCES testaudiohotplug.c NAME83 audhotpl)
 add_sdl_test_executable(testaudiorecording MAIN_CALLBACKS SOURCES testaudiorecording.c NAME83 aurecord)
 add_sdl_test_executable(testatomic NONINTERACTIVE DISABLE_THREADS_ARGS "--no-threads" SOURCES testatomic.c NAME83 atomic)
+add_sdl_test_executable(testjoystickstable NONINTERACTIVE SOURCES testjoystickstable.c ../src/joystick/SDL_joystick_stablemap.c NAME83 jstable)
 add_sdl_test_executable(testintersections SOURCES testintersections.c NAME83 intersec)
 add_sdl_test_executable(testrelative SOURCES testrelative.c NAME83 relative)
 add_sdl_test_executable(testhittesting SOURCES testhittesting.c NAME83 hittest)
