@@ -163,7 +163,6 @@ static void MaybeRemoveDevice(const char *path);
 // A linked list of available joysticks
 typedef struct SDL_joylist_item
 {
-    SDL_JoystickID instance_id;
     char *path; // "/dev/input/event2" or whatever
     Uint16 vendor;
     Uint16 product;
@@ -522,7 +521,6 @@ static void MaybeAddDevice(const char *path)
             goto done;
         }
 
-        item->instance_id = SDL_GetNextObjectID();
         if (!SDL_joylist_tail) {
             SDL_joylist = SDL_joylist_tail = item;
         } else {
@@ -1068,9 +1066,10 @@ static SDL_JoystickDevice *LINUX_CreateJoystickDevice(SDL_joylist_item *data)
     }
 
     device->internal = (SDL_JoystickDeviceData *)data;
-    device->instance_id = data->instance_id;
-    device->unique_id = &device->instance_id;
-    device->unique_id_len = sizeof(device->instance_id);
+
+    // The joylist item is the unique ID for the device
+    device->unique_id = &device->internal;
+    device->unique_id_len = sizeof(device->internal);
 
     device->name = SDL_strdup(data->name);
     device->path = SDL_strdup(data->path);

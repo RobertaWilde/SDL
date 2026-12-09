@@ -128,6 +128,24 @@ static SDL_HashTable *SDL_joystick_names SDL_GUARDED_BY(SDL_joystick_lock);
 static SDL_JoystickEventEntry *SDL_queued_joystick_events_head SDL_GUARDED_BY(SDL_joystick_lock);
 static SDL_JoystickEventEntry *SDL_queued_joystick_events_tail SDL_GUARDED_BY(SDL_joystick_lock);
 static SDL_JoystickEventEntry *SDL_free_joystick_events SDL_GUARDED_BY(SDL_joystick_lock);
+
+// IDs of recently removed joysticks, so the same physical device gets the
+// same ID when it's reconnected
+typedef struct SDL_JoystickIDCacheEntry
+{
+    SDL_JoystickDriver *driver;
+    SDL_GUID guid;
+    char *name;
+    SDL_JoystickID instance_id;
+    struct SDL_JoystickIDCacheEntry *next;
+} SDL_JoystickIDCacheEntry;
+
+#define SDL_MAX_CACHED_JOYSTICK_IDS 128
+
+static SDL_JoystickIDCacheEntry *SDL_joystick_id_cache_head SDL_GUARDED_BY(SDL_joystick_lock);
+static SDL_JoystickIDCacheEntry *SDL_joystick_id_cache_tail SDL_GUARDED_BY(SDL_joystick_lock);
+static int SDL_joystick_id_cache_count SDL_GUARDED_BY(SDL_joystick_lock);
+
 static Uint64 SDL_joystick_device_change_time SDL_GUARDED_BY(SDL_joystick_lock);
 static int SDL_joystick_device_update_step SDL_GUARDED_BY(SDL_joystick_lock);
 static SDL_AtomicInt SDL_joystick_devices_changed;
@@ -1151,6 +1169,110 @@ static SDL_JoystickDevice *SDL_FindAndRemoveJoystickDevice(SDL_JoystickDevice *d
     return NULL;
 }
 
+static bool SDL_JoystickIDCacheEntryMatches(const SDL_JoystickIDCacheEntry *entry, const SDL_JoystickDevice *device)
+{
+    if (entry->driver != device->driver) {
+        return false;
+    }
+    if (SDL_memcmp(&entry->guid, &device->guid, sizeof(entry->guid)) != 0) {
+        return false;
+    }
+    if (!entry->name || !device->name) {
+        return entry->name == device->name;
+    }
+    return SDL_strcmp(entry->name, device->name) == 0;
+}
+
+static void SDL_FreeJoystickIDCacheEntry(SDL_JoystickIDCacheEntry *entry)
+{
+    SDL_free(entry->name);
+    SDL_free(entry);
+}
+
+// Find a reusable ID for this device, or 0 if there isn't one
+static SDL_JoystickID SDL_FindCachedJoystickID(SDL_JoystickDevice *device)
+{
+    SDL_AssertJoysticksLocked();
+
+    SDL_JoystickIDCacheEntry *prev = NULL;
+    for (SDL_JoystickIDCacheEntry *entry = SDL_joystick_id_cache_head; entry; entry = entry->next) {
+        if (SDL_JoystickIDCacheEntryMatches(entry, device)) {
+            SDL_JoystickID instance_id = entry->instance_id;
+            if (prev) {
+                prev->next = entry->next;
+            } else {
+                SDL_joystick_id_cache_head = entry->next;
+            }
+            if (SDL_joystick_id_cache_tail == entry) {
+                SDL_joystick_id_cache_tail = prev;
+            }
+            --SDL_joystick_id_cache_count;
+            SDL_FreeJoystickIDCacheEntry(entry);
+            return instance_id;
+        }
+        prev = entry;
+    }
+    return 0;
+}
+
+// Remember the ID of a device that's being removed, so it can be reused if
+// the same physical device is reconnected
+static void SDL_CacheJoystickID(SDL_JoystickDevice *device)
+{
+    SDL_AssertJoysticksLocked();
+
+    if (!device->instance_id) {
+        return;
+    }
+
+    SDL_JoystickIDCacheEntry *entry = (SDL_JoystickIDCacheEntry *)SDL_calloc(1, sizeof(*entry));
+    if (!entry) {
+        return;
+    }
+    entry->driver = device->driver;
+    entry->guid = device->guid;
+    entry->instance_id = device->instance_id;
+    if (device->name) {
+        entry->name = SDL_strdup(device->name);
+        if (!entry->name) {
+            SDL_free(entry);
+            return;
+        }
+    }
+
+    // Keep the cache bounded, evicting the oldest entries first
+    while (SDL_joystick_id_cache_count >= SDL_MAX_CACHED_JOYSTICK_IDS) {
+        SDL_JoystickIDCacheEntry *oldest = SDL_joystick_id_cache_head;
+        SDL_joystick_id_cache_head = oldest->next;
+        if (SDL_joystick_id_cache_tail == oldest) {
+            SDL_joystick_id_cache_tail = NULL;
+        }
+        --SDL_joystick_id_cache_count;
+        SDL_FreeJoystickIDCacheEntry(oldest);
+    }
+
+    if (SDL_joystick_id_cache_tail) {
+        SDL_joystick_id_cache_tail->next = entry;
+    } else {
+        SDL_joystick_id_cache_head = entry;
+    }
+    SDL_joystick_id_cache_tail = entry;
+    ++SDL_joystick_id_cache_count;
+}
+
+static void SDL_FreeJoystickIDCache(void)
+{
+    SDL_AssertJoysticksLocked();
+
+    while (SDL_joystick_id_cache_head) {
+        SDL_JoystickIDCacheEntry *next = SDL_joystick_id_cache_head->next;
+        SDL_FreeJoystickIDCacheEntry(SDL_joystick_id_cache_head);
+        SDL_joystick_id_cache_head = next;
+    }
+    SDL_joystick_id_cache_tail = NULL;
+    SDL_joystick_id_cache_count = 0;
+}
+
 static void SDL_ProcessPendingJoystickDevices(SDL_JoystickDevice *pending_devices)
 {
     SDL_AssertJoysticksLocked();
@@ -1221,6 +1343,7 @@ static void SDL_ProcessPendingJoystickDevices(SDL_JoystickDevice *pending_device
     // Send events for removed devices
     for (SDL_JoystickDevice *device = removed; device; device = device->next) {
         if (device->published) {
+            SDL_CacheJoystickID(device);
             SDL_PrivateJoystickRemoved(device->instance_id);
         }
     }
@@ -1256,7 +1379,10 @@ static void SDL_ProcessPendingJoystickDevices(SDL_JoystickDevice *pending_device
 
             if (device->prepared && !device->ignored) {
                 if (!device->instance_id) {
-                    device->instance_id = SDL_GetNextObjectID();
+                    device->instance_id = SDL_FindCachedJoystickID(device);
+                    if (!device->instance_id) {
+                        device->instance_id = SDL_GetNextObjectID();
+                    }
                 }
                 device->published = true;
                 SDL_PrivateJoystickAdded(device->instance_id);
@@ -1278,7 +1404,10 @@ SDL_JoystickID SDL_AddJoystickDevice(SDL_JoystickDevice *device)
     SDL_assert(!device->driver->PrepareDevice);
 
     if (!device->instance_id) {
-        device->instance_id = SDL_GetNextObjectID();
+        device->instance_id = SDL_FindCachedJoystickID(device);
+        if (!device->instance_id) {
+            device->instance_id = SDL_GetNextObjectID();
+        }
     }
     device->manually_added = true;
     device->published = true;
@@ -1317,6 +1446,7 @@ void SDL_RemoveJoystickDevice(SDL_JoystickID instance_id)
                 SDL_joystick_devices = device->next;
             }
             if (device->published) {
+                SDL_CacheJoystickID(device);
                 SDL_PrivateJoystickRemoved(instance_id);
             }
             SDL_DestroyJoystickDevice(device);
@@ -3443,6 +3573,8 @@ void SDL_QuitJoysticks(void)
         SDL_DestroyJoystickDevices(SDL_joystick_devices);
         SDL_joystick_devices = NULL;
     }
+
+    SDL_FreeJoystickIDCache();
 
     // Quit drivers in reverse order to avoid breaking dependencies between drivers
     for (i = SDL_arraysize(SDL_joystick_drivers) - 1; i >= 0; --i) {
