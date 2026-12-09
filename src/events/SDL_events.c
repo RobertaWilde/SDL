@@ -23,6 +23,7 @@
 // General event handling code for SDL
 
 #include "SDL_events_c.h"
+#include "SDL_button_events_c.h"
 #include "SDL_eventwatch_c.h"
 #include "SDL_windowevents_c.h"
 #include "../SDL_hints_c.h"
@@ -124,6 +125,8 @@ typedef struct
 
 static SDL_DisabledEventBlock *SDL_disabled_events[256];
 static SDL_AtomicInt SDL_userevents;
+
+static SDL_ButtonEventFilter *SDL_button_event_filter;
 
 typedef struct SDL_TemporaryMemory
 {
@@ -1049,6 +1052,9 @@ void SDL_StopEventLoop(void)
     SDL_QuitEventWatchList(&SDL_event_watchers);
     SDL_QuitWindowEventWatch();
 
+    SDL_DestroyButtonEventFilter(SDL_button_event_filter);
+    SDL_button_event_filter = NULL;
+
     SDL_EventQ.lock = NULL;
 
     SDL_UnlockMutex(lock);
@@ -1083,6 +1089,17 @@ bool SDL_StartEventLoop(void)
     SDL_InitWindowEventWatch();
 
     SDL_EventQ.active = true;
+
+    if (!SDL_button_event_filter) {
+        SDL_button_event_filter = SDL_CreateButtonEventFilter(0, SDL_MS_TO_NS(4));
+        if (!SDL_button_event_filter) {
+            SDL_EventQ.active = false;
+#ifndef SDL_THREADS_DISABLED
+            SDL_UnlockMutex(SDL_EventQ.lock);
+#endif
+            return false;
+        }
+    }
 
 #ifndef SDL_THREADS_DISABLED
     SDL_UnlockMutex(SDL_EventQ.lock);
@@ -1886,6 +1903,23 @@ bool SDL_PushEvent(SDL_Event *event)
 {
     if (!event->common.timestamp) {
         event->common.timestamp = SDL_GetTicksNS();
+    }
+
+    if (SDL_ButtonEventFilterRelevant(event)) {
+        SDL_ButtonEventResult result = SDL_BUTTON_EVENT_NOT_APPLICABLE;
+        if (SDL_EventQ.lock) {
+            SDL_LockMutex(SDL_EventQ.lock);
+            if (SDL_button_event_filter) {
+                result = SDL_FilterButtonEvent(SDL_button_event_filter, event);
+            }
+            SDL_UnlockMutex(SDL_EventQ.lock);
+        }
+        if (result == SDL_BUTTON_EVENT_DUPLICATE ||
+            result == SDL_BUTTON_EVENT_BOUNCED ||
+            result == SDL_BUTTON_EVENT_INVALID) {
+            SDL_ClearError();
+            return true;
+        }
     }
 
     if (!SDL_CallEventWatchers(event)) {
